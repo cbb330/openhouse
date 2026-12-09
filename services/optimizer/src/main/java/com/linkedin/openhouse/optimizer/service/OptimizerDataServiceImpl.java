@@ -16,6 +16,7 @@ import com.linkedin.openhouse.optimizer.model.TableOperationDto;
 import com.linkedin.openhouse.optimizer.model.TableOperationsHistoryDto;
 import com.linkedin.openhouse.optimizer.model.TableStatsDto;
 import com.linkedin.openhouse.optimizer.model.TableStatsHistoryDto;
+import com.linkedin.openhouse.optimizer.observation.ObservationMetrics;
 import com.linkedin.openhouse.optimizer.observation.ObservationPublisher;
 import com.linkedin.openhouse.optimizer.repository.TableObservationsRepository;
 import com.linkedin.openhouse.optimizer.repository.TableOperationsHistoryRepository;
@@ -173,9 +174,13 @@ public class OptimizerDataServiceImpl implements OptimizerDataService {
                                                   .jobId(row.getJobId())
                                                   .build())
                                       .collect(Collectors.toList());
-                          if (!enriched.isEmpty()) {
+                          List<TableObservationDto> stateRows =
+                              enriched.stream()
+                                  .filter(o -> !ObservationMetrics.isRunMetric(o.getMetric()))
+                                  .collect(Collectors.toList());
+                          if (!stateRows.isEmpty()) {
                             observationsRepository.upsertAll(
-                                enriched.stream()
+                                stateRows.stream()
                                     .map(TableObservationDto::toRow)
                                     .collect(Collectors.toList()));
                           }
