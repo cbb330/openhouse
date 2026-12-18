@@ -1,6 +1,8 @@
 package com.linkedin.openhouse.optimizer.service;
 
+import com.linkedin.openhouse.optimizer.metrics.OperationEventPublisher;
 import com.linkedin.openhouse.optimizer.metrics.TableMetricsPublisher;
+import com.linkedin.openhouse.optimizer.model.OperationEventDto;
 import com.linkedin.openhouse.optimizer.model.TableMetricDto;
 import java.util.List;
 import lombok.RequiredArgsConstructor;
@@ -19,10 +21,16 @@ import org.springframework.transaction.event.TransactionalEventListener;
 class AfterCommitMetricsListener {
 
   private final TableMetricsPublisher tableMetricsPublisher;
+  private final OperationEventPublisher operationEventPublisher;
 
   @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)
   void onCommitted(TableMetricsCommittedEvent event) {
     tableMetricsPublisher.publish(event.getMetrics());
+  }
+
+  @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)
+  void onOperationEventCommitted(OperationEventDto event) {
+    operationEventPublisher.publish(event);
   }
 
   @Value

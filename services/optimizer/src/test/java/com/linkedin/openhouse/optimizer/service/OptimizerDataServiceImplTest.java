@@ -14,9 +14,11 @@ import com.linkedin.openhouse.optimizer.analyzer.AnalyzerRunner;
 import com.linkedin.openhouse.optimizer.db.TableMetricsRow;
 import com.linkedin.openhouse.optimizer.db.TableOperationsRow;
 import com.linkedin.openhouse.optimizer.db.TableStatsHistoryRow;
+import com.linkedin.openhouse.optimizer.metrics.OperationEventPublisher;
 import com.linkedin.openhouse.optimizer.metrics.TableMetricsPublisher;
 import com.linkedin.openhouse.optimizer.model.HistoryStatusDto;
 import com.linkedin.openhouse.optimizer.model.MetricDto;
+import com.linkedin.openhouse.optimizer.model.OperationEventDto;
 import com.linkedin.openhouse.optimizer.model.OperationStatusDto;
 import com.linkedin.openhouse.optimizer.model.OperationTypeDto;
 import com.linkedin.openhouse.optimizer.model.TableOperationsHistoryDto;
@@ -58,6 +60,7 @@ class OptimizerDataServiceImplTest {
   // Replace the real analyzer so the trigger is observable and no analysis runs during these tests.
   @MockBean AnalyzerRunner analyzerRunner;
   @MockBean TableMetricsPublisher tableMetricsPublisher;
+  @MockBean OperationEventPublisher operationEventPublisher;
 
   // --- updateOperation ---
 
@@ -481,7 +484,7 @@ class OptimizerDataServiceImplTest {
         List.of(
             MetricDto.builder()
                 .metric("due_at")
-                .value(3_600_000.0)
+                .value(1_700_000_000_000.0)
                 .unit("epoch_ms")
                 .observedAt(obsTime1)
                 .build(),
@@ -489,25 +492,25 @@ class OptimizerDataServiceImplTest {
 
     List<TableMetricsRow> afterFirst = metricsRepository.findByTableUuid(tableUuid);
     assertThat(afterFirst).hasSize(2);
-    TableMetricsRow overdueTime =
+    TableMetricsRow dueAt =
         afterFirst.stream().filter(r -> "due_at".equals(r.getMetric())).findFirst().orElseThrow();
-    assertThat(overdueTime.getDatabaseName()).isEqualTo("db1");
-    assertThat(overdueTime.getTableName()).isEqualTo("tbl1");
-    assertThat(overdueTime.getSource())
+    assertThat(dueAt.getDatabaseName()).isEqualTo("db1");
+    assertThat(dueAt.getTableName()).isEqualTo("tbl1");
+    assertThat(dueAt.getSource())
         .isEqualTo(com.linkedin.openhouse.optimizer.db.OperationType.ORPHAN_FILES_DELETION.name());
-    assertThat(overdueTime.getValue()).isEqualTo(3_600_000.0);
-    assertThat(overdueTime.getUnit()).isEqualTo("epoch_ms");
-    assertThat(overdueTime.getObservedAt()).isEqualTo(obsTime1);
-    assertThat(overdueTime.getJobId()).isEqualTo("spark-job-1");
+    assertThat(dueAt.getValue()).isEqualTo(1_700_000_000_000.0);
+    assertThat(dueAt.getUnit()).isEqualTo("epoch_ms");
+    assertThat(dueAt.getObservedAt()).isEqualTo(obsTime1);
+    assertThat(dueAt.getJobId()).isEqualTo("spark-job-1");
 
-    TableMetricsRow overdueBytes =
+    TableMetricsRow dueBytes =
         afterFirst.stream()
             .filter(r -> "due_bytes".equals(r.getMetric()))
             .findFirst()
             .orElseThrow();
-    assertThat(overdueBytes.getObservedAt())
+    assertThat(dueBytes.getObservedAt())
         .isEqualTo(operationsHistoryRepository.findById(op1).orElseThrow().getCompletedAt());
-    assertThat(overdueBytes.getValue()).isEqualTo(2048.0);
+    assertThat(dueBytes.getValue()).isEqualTo(2048.0);
 
     // Second callback upserts latest value in place for the same (tableUuid, operationType,
     // metric).
@@ -527,13 +530,13 @@ class OptimizerDataServiceImplTest {
         op2,
         HistoryStatusDto.SUCCESS,
         null,
-        List.of(MetricDto.builder().metric("due_at").value(0.0).unit("epoch_ms").build()));
+        List.of(MetricDto.builder().metric("due_at").value(null).unit("epoch_ms").build()));
 
     List<TableMetricsRow> afterSecond = metricsRepository.findByTableUuid(tableUuid);
     assertThat(afterSecond).hasSize(2);
     TableMetricsRow updatedTime =
         afterSecond.stream().filter(r -> "due_at".equals(r.getMetric())).findFirst().orElseThrow();
-    assertThat(updatedTime.getValue()).isEqualTo(0.0);
+    assertThat(updatedTime.getValue()).isNull();
     assertThat(updatedTime.getJobId()).isEqualTo("spark-job-2");
 
     // Dropping the table deletes current observations too.
@@ -544,7 +547,7 @@ class OptimizerDataServiceImplTest {
   @Test
   @Transactional(propagation = Propagation.NOT_SUPPORTED)
   void updateOperation_publishesToExternalSinksOnlyAfterCommit() {
-    clearInvocations(tableMetricsPublisher);
+    clearInvocations(tableMetricsPublisher, operationEventPublisher);
     String tableUuid = UUID.randomUUID().toString();
     String opId = UUID.randomUUID().toString();
     operationsRepository.save(
@@ -569,10 +572,66 @@ class OptimizerDataServiceImplTest {
             tx.setRollbackOnly();
           });
       verify(tableMetricsPublisher, never()).publish(any());
+      verify(operationEventPublisher, never()).publish(any(OperationEventDto.class));
 
       // Committed transaction DOES publish to external sinks.
       service.updateOperation(opId, HistoryStatusDto.SUCCESS, null, metrics);
       verify(tableMetricsPublisher).publish(any());
+      verify(operationEventPublisher).publish(any(OperationEventDto.class));
+    } finally {
+      operationsHistoryRepository.findById(opId).ifPresent(operationsHistoryRepository::delete);
+      service.deleteTableData(tableUuid);
+    }
+  }
+
+  @Test
+  @Transactional(propagation = Propagation.NOT_SUPPORTED)
+  void updateOperation_publishesFailureEventWithTruncatedStackTrace() {
+    clearInvocations(operationEventPublisher);
+    String opId = UUID.randomUUID().toString();
+    String tableUuid = UUID.randomUUID().toString();
+    operationsRepository.save(
+        TableOperationsRow.builder()
+            .id(opId)
+            .tableUuid(tableUuid)
+            .databaseName("db1")
+            .tableName("tbl1")
+            .operationType(com.linkedin.openhouse.optimizer.db.OperationType.ORPHAN_FILES_DELETION)
+            .status(com.linkedin.openhouse.optimizer.db.OperationStatus.SCHEDULED)
+            .createdAt(Instant.now())
+            .scheduledAt(Instant.now())
+            .jobId("spark-job-fail")
+            .attempts(2)
+            .build());
+    try {
+      String longTrace = "at com.example.Foo.bar(Foo.java:1)\n".repeat(300);
+      service.updateOperation(
+          opId,
+          HistoryStatusDto.FAILED,
+          "java.lang.RuntimeException: boom",
+          longTrace,
+          List.of(
+              MetricDto.builder().metric("run.wall_time_ms").value(1500.0).unit("ms").build(),
+              MetricDto.builder().metric("run.est_mb_sec").value(4096.0).unit("mb_sec").build()));
+
+      assertThat(metricsRepository.findByTableUuid(tableUuid)).isEmpty();
+      verify(operationEventPublisher)
+          .publish(
+              argThat(
+                  (OperationEventDto e) ->
+                      e != null
+                          && opId.equals(e.getOperationId())
+                          && tableUuid.equals(e.getTableUuid())
+                          && e.getEventType() == OperationEventDto.EventType.FAILED
+                          && "spark-job-fail".equals(e.getJobId())
+                          && e.getAttempts() == 2
+                          && "java.lang.RuntimeException: boom".equals(e.getFailureReason())
+                          && e.getFailureStackTrace() != null
+                          && e.getFailureStackTrace().length()
+                              == OptimizerDataServiceImpl.MAX_FAILURE_STACK_TRACE_LENGTH
+                          && e.getRunMetrics() != null
+                          && Double.valueOf(1500.0).equals(e.getRunMetrics().get("wall_time_ms"))
+                          && Double.valueOf(4096.0).equals(e.getRunMetrics().get("est_mb_sec"))));
     } finally {
       operationsHistoryRepository.findById(opId).ifPresent(operationsHistoryRepository::delete);
       service.deleteTableData(tableUuid);

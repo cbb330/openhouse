@@ -6,15 +6,10 @@ import com.linkedin.openhouse.optimizer.db.TableOperationsHistoryRow;
 import com.linkedin.openhouse.optimizer.db.TableOperationsRow;
 import com.linkedin.openhouse.optimizer.db.TableStatsHistoryRow;
 import com.linkedin.openhouse.optimizer.db.TableStatsRow;
-<<<<<<< HEAD
-||||||| parent of 2773b17e9 (Attach per-table run.* telemetry to callback metrics and skip in table_metrics DB upsert)
-import com.linkedin.openhouse.optimizer.metrics.TableMetricsPublisher;
-=======
 import com.linkedin.openhouse.optimizer.metrics.TableMetrics;
-import com.linkedin.openhouse.optimizer.metrics.TableMetricsPublisher;
->>>>>>> 2773b17e9 (Attach per-table run.* telemetry to callback metrics and skip in table_metrics DB upsert)
 import com.linkedin.openhouse.optimizer.model.HistoryStatusDto;
 import com.linkedin.openhouse.optimizer.model.MetricDto;
+import com.linkedin.openhouse.optimizer.model.OperationEventDto;
 import com.linkedin.openhouse.optimizer.model.OperationStatusDto;
 import com.linkedin.openhouse.optimizer.model.OperationTypeDto;
 import com.linkedin.openhouse.optimizer.model.TableDto;
@@ -29,8 +24,11 @@ import com.linkedin.openhouse.optimizer.repository.TableOperationsRepository;
 import com.linkedin.openhouse.optimizer.repository.TableStatsHistoryRepository;
 import com.linkedin.openhouse.optimizer.repository.TableStatsRepository;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.stream.Collectors;
@@ -85,6 +83,8 @@ public class OptimizerDataServiceImpl implements OptimizerDataService {
     this.clusterName = clusterName;
   }
 
+  static final int MAX_FAILURE_STACK_TRACE_LENGTH = 4096;
+
   // --- TableOperations ---
 
   @Override
@@ -114,7 +114,7 @@ public class OptimizerDataServiceImpl implements OptimizerDataService {
   @Transactional
   public Optional<TableOperationsHistoryDto> updateOperation(
       String operationId, HistoryStatusDto status, String failureReason) {
-    return updateOperation(operationId, status, failureReason, Collections.emptyList());
+    return updateOperation(operationId, status, failureReason, null, Collections.emptyList());
   }
 
   @Override
@@ -123,6 +123,17 @@ public class OptimizerDataServiceImpl implements OptimizerDataService {
       String operationId,
       HistoryStatusDto status,
       String failureReason,
+      @NonNull List<MetricDto> metrics) {
+    return updateOperation(operationId, status, failureReason, null, metrics);
+  }
+
+  @Override
+  @Transactional
+  public Optional<TableOperationsHistoryDto> updateOperation(
+      String operationId,
+      HistoryStatusDto status,
+      String failureReason,
+      String failureStackTrace,
       @NonNull List<MetricDto> metrics) {
     // Persist history, retry timing, and current-state table_metrics atomically in one
     // database transaction so DB state never diverges from job completion. External sinks (e.g.
@@ -159,22 +170,48 @@ public class OptimizerDataServiceImpl implements OptimizerDataService {
                       nextEligibleAt ->
                           operationsRepository.save(
                               row.toBuilder().nextEligibleAt(nextEligibleAt).build()));
-              List<TableMetricDto> enriched =
-                  metrics.stream()
-                      .map(obs -> enrichMetric(row, operationType, completedAt, obs))
-                      .collect(Collectors.toList());
-              List<TableMetricDto> stateRows =
-                  enriched.stream()
-                      .filter(o -> !TableMetrics.isRunMetric(o.getMetric()))
-                      .collect(Collectors.toList());
-              if (!stateRows.isEmpty()) {
+              List<TableMetricDto> stateTableMetrics = new ArrayList<>();
+              Map<String, Double> runMetrics = new LinkedHashMap<>();
+              for (MetricDto obs : metrics) {
+                if (TableMetrics.isRunMetric(obs.getMetric())) {
+                  if (obs.getValue() != null) {
+                    runMetrics.put(TableMetrics.stripRunPrefix(obs.getMetric()), obs.getValue());
+                  }
+                } else {
+                  stateTableMetrics.add(enrichMetric(row, operationType, completedAt, obs));
+                }
+              }
+              if (!stateTableMetrics.isEmpty()) {
                 metricsRepository.upsertAll(
-                    stateRows.stream().map(TableMetricDto::toRow).collect(Collectors.toList()));
+                    stateTableMetrics.stream()
+                        .map(TableMetricDto::toRow)
+                        .collect(Collectors.toList()));
               }
-              if (!enriched.isEmpty()) {
+              if (!stateTableMetrics.isEmpty()) {
                 eventPublisher.publishEvent(
-                    new AfterCommitMetricsListener.TableMetricsCommittedEvent(enriched));
+                    new AfterCommitMetricsListener.TableMetricsCommittedEvent(stateTableMetrics));
               }
+              OperationEventDto event =
+                  OperationEventDto.builder()
+                      .cluster(clusterName)
+                      .operationId(row.getId())
+                      .tableUuid(row.getTableUuid())
+                      .databaseName(row.getDatabaseName())
+                      .tableName(row.getTableName())
+                      .operationType(operationType.name())
+                      .eventType(
+                          succeeded
+                              ? OperationEventDto.EventType.SUCCEEDED
+                              : OperationEventDto.EventType.FAILED)
+                      .eventTime(completedAt)
+                      .jobId(row.getJobId())
+                      .attempts(row.getAttempts())
+                      .failureReason(history.getFailureReason())
+                      .failureStackTrace(succeeded ? null : boundStackTrace(failureStackTrace))
+                      .runMetrics(
+                          runMetrics.isEmpty() ? null : Collections.unmodifiableMap(runMetrics))
+                      .build();
+              eventPublisher.publishEvent(event);
               return history;
             });
   }
@@ -346,5 +383,12 @@ public class OptimizerDataServiceImpl implements OptimizerDataService {
     return historyRepository.find(tableUuid, PageRequest.of(0, limit)).stream()
         .map(TableOperationsHistoryDto::fromRow)
         .collect(Collectors.toList());
+  }
+
+  private static String boundStackTrace(String stackTrace) {
+    if (stackTrace == null || stackTrace.length() <= MAX_FAILURE_STACK_TRACE_LENGTH) {
+      return stackTrace;
+    }
+    return stackTrace.substring(0, MAX_FAILURE_STACK_TRACE_LENGTH);
   }
 }
