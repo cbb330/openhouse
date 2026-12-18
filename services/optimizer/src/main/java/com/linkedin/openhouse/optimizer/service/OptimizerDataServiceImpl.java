@@ -6,6 +6,13 @@ import com.linkedin.openhouse.optimizer.db.TableOperationsHistoryRow;
 import com.linkedin.openhouse.optimizer.db.TableOperationsRow;
 import com.linkedin.openhouse.optimizer.db.TableStatsHistoryRow;
 import com.linkedin.openhouse.optimizer.db.TableStatsRow;
+<<<<<<< HEAD
+||||||| parent of 2773b17e9 (Attach per-table run.* telemetry to callback metrics and skip in table_metrics DB upsert)
+import com.linkedin.openhouse.optimizer.metrics.TableMetricsPublisher;
+=======
+import com.linkedin.openhouse.optimizer.metrics.TableMetrics;
+import com.linkedin.openhouse.optimizer.metrics.TableMetricsPublisher;
+>>>>>>> 2773b17e9 (Attach per-table run.* telemetry to callback metrics and skip in table_metrics DB upsert)
 import com.linkedin.openhouse.optimizer.model.HistoryStatusDto;
 import com.linkedin.openhouse.optimizer.model.MetricDto;
 import com.linkedin.openhouse.optimizer.model.OperationStatusDto;
@@ -156,9 +163,15 @@ public class OptimizerDataServiceImpl implements OptimizerDataService {
                   metrics.stream()
                       .map(obs -> enrichMetric(row, operationType, completedAt, obs))
                       .collect(Collectors.toList());
-              if (!enriched.isEmpty()) {
+              List<TableMetricDto> stateRows =
+                  enriched.stream()
+                      .filter(o -> !TableMetrics.isRunMetric(o.getMetric()))
+                      .collect(Collectors.toList());
+              if (!stateRows.isEmpty()) {
                 metricsRepository.upsertAll(
-                    enriched.stream().map(TableMetricDto::toRow).collect(Collectors.toList()));
+                    stateRows.stream().map(TableMetricDto::toRow).collect(Collectors.toList()));
+              }
+              if (!enriched.isEmpty()) {
                 eventPublisher.publishEvent(
                     new AfterCommitMetricsListener.TableMetricsCommittedEvent(enriched));
               }
