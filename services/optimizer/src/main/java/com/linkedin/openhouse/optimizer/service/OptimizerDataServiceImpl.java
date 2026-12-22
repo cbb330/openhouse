@@ -2,10 +2,12 @@ package com.linkedin.openhouse.optimizer.service;
 
 import com.linkedin.openhouse.optimizer.analyzer.AnalyzeRequest;
 import com.linkedin.openhouse.optimizer.analyzer.AnalyzerRunner;
+import com.linkedin.openhouse.optimizer.db.TableMetricsRow;
 import com.linkedin.openhouse.optimizer.db.TableOperationsHistoryRow;
 import com.linkedin.openhouse.optimizer.db.TableOperationsRow;
 import com.linkedin.openhouse.optimizer.db.TableStatsHistoryRow;
 import com.linkedin.openhouse.optimizer.db.TableStatsRow;
+import com.linkedin.openhouse.optimizer.metrics.TableMetricSpec;
 import com.linkedin.openhouse.optimizer.metrics.TableMetrics;
 import com.linkedin.openhouse.optimizer.model.HistoryStatusDto;
 import com.linkedin.openhouse.optimizer.model.MetricDto;
@@ -34,6 +36,7 @@ import java.util.UUID;
 import java.util.stream.Collectors;
 import lombok.NonNull;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.ApplicationEventPublisher;
@@ -61,6 +64,7 @@ public class OptimizerDataServiceImpl implements OptimizerDataService {
   private final TableMetricsRepository metricsRepository;
   private final AnalyzerRunner analyzerRunner;
   private final ApplicationEventPublisher eventPublisher;
+  private final List<TableMetricSpec> metricSpecs;
   private final String clusterName;
 
   @Autowired
@@ -72,6 +76,7 @@ public class OptimizerDataServiceImpl implements OptimizerDataService {
       TableMetricsRepository metricsRepository,
       AnalyzerRunner analyzerRunner,
       ApplicationEventPublisher eventPublisher,
+      ObjectProvider<TableMetricSpec> metricSpecs,
       @Value("${cluster.name:unknown}") String clusterName) {
     this.operationsRepository = operationsRepository;
     this.historyRepository = historyRepository;
@@ -80,6 +85,7 @@ public class OptimizerDataServiceImpl implements OptimizerDataService {
     this.metricsRepository = metricsRepository;
     this.analyzerRunner = analyzerRunner;
     this.eventPublisher = eventPublisher;
+    this.metricSpecs = metricSpecs.orderedStream().collect(Collectors.toList());
     this.clusterName = clusterName;
   }
 
@@ -258,9 +264,10 @@ public class OptimizerDataServiceImpl implements OptimizerDataService {
     Instant now = Instant.now();
     String tableUuid = stats.getTableUuid();
 
+    Optional<TableStatsRow> existingRow = statsRepository.findById(tableUuid);
+    boolean isNewTable = existingRow.isEmpty();
     TableStatsRow row =
-        statsRepository
-            .findById(tableUuid)
+        existingRow
             .map(
                 existing ->
                     existing
@@ -290,7 +297,30 @@ public class OptimizerDataServiceImpl implements OptimizerDataService {
             .recordedAt(now)
             .build());
 
-    // 3. Non-blocking trigger of commit-driven analysis as upsertTableStats does not need response
+    // 3. Seed table_metrics rows on first registration so a table that is never scheduled or whose
+    //    first job dies automatically ages into stale_tables in the MDM exporter (INSERT IGNORE
+    //    never overwrites a real observation and is race-safe under concurrent first commits).
+    if (isNewTable && !metricSpecs.isEmpty()) {
+      List<TableMetricsRow> seedRows =
+          metricSpecs.stream()
+              .map(
+                  spec ->
+                      TableMetricsRow.builder()
+                          .tableUuid(tableUuid)
+                          .source(spec.getSource())
+                          .metric(spec.getMetric())
+                          .databaseName(stats.getDatabaseName())
+                          .tableName(stats.getTableName())
+                          .value(null)
+                          .unit(spec.getUnit())
+                          .observedAt(now)
+                          .jobId(null)
+                          .build())
+              .collect(Collectors.toList());
+      metricsRepository.insertIgnoreAll(seedRows);
+    }
+
+    // 4. Non-blocking trigger of commit-driven analysis as upsertTableStats does not need response
     //    from analyze, reusing the in-memory stats (no re-read).
     triggerCommitDrivenAnalysis(TableDto.fromRow(saved));
 

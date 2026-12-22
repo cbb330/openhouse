@@ -19,6 +19,7 @@ public class TableMetricSpec {
 
   String source;
   String metric;
+  String unit;
   Comparator comparator;
   Double defaultThreshold;
   long defaultFreshnessWindowMs;
@@ -42,7 +43,12 @@ public class TableMetricSpec {
   public static TableMetricSpec ageBuckets(
       String source, String metric, long defaultFreshnessWindowMs) {
     return new TableMetricSpec(
-        source, metric, Comparator.AGE_BUCKETS, null, defaultFreshnessWindowMs);
+        source,
+        metric,
+        TableMetrics.UNIT_EPOCH_MS,
+        Comparator.AGE_BUCKETS,
+        null,
+        defaultFreshnessWindowMs);
   }
 
   public static TableMetricSpec ageBuckets(
@@ -52,8 +58,17 @@ public class TableMetricSpec {
 
   public static TableMetricSpec lte(
       String source, String metric, double defaultThreshold, long defaultFreshnessWindowMs) {
+    return lte(source, metric, TableMetrics.UNIT_COUNT, defaultThreshold, defaultFreshnessWindowMs);
+  }
+
+  public static TableMetricSpec lte(
+      String source,
+      String metric,
+      String unit,
+      double defaultThreshold,
+      long defaultFreshnessWindowMs) {
     return new TableMetricSpec(
-        source, metric, Comparator.LTE, defaultThreshold, defaultFreshnessWindowMs);
+        source, metric, unit, Comparator.LTE, defaultThreshold, defaultFreshnessWindowMs);
   }
 
   public static TableMetricSpec lte(
@@ -66,8 +81,17 @@ public class TableMetricSpec {
 
   public static TableMetricSpec gte(
       String source, String metric, double defaultThreshold, long defaultFreshnessWindowMs) {
+    return gte(source, metric, TableMetrics.UNIT_RATIO, defaultThreshold, defaultFreshnessWindowMs);
+  }
+
+  public static TableMetricSpec gte(
+      String source,
+      String metric,
+      String unit,
+      double defaultThreshold,
+      long defaultFreshnessWindowMs) {
     return new TableMetricSpec(
-        source, metric, Comparator.GTE, defaultThreshold, defaultFreshnessWindowMs);
+        source, metric, unit, Comparator.GTE, defaultThreshold, defaultFreshnessWindowMs);
   }
 
   public static TableMetricSpec gte(
@@ -79,8 +103,19 @@ public class TableMetricSpec {
   }
 
   public static TableMetricSpec aggregateOnly(
+      String source, String metric, String unit, long defaultFreshnessWindowMs) {
+    return new TableMetricSpec(
+        source, metric, unit, Comparator.NONE, null, defaultFreshnessWindowMs);
+  }
+
+  public static TableMetricSpec aggregateOnly(
+      OperationType operationType, String metric, String unit, long defaultFreshnessWindowMs) {
+    return aggregateOnly(operationType.name(), metric, unit, defaultFreshnessWindowMs);
+  }
+
+  public static TableMetricSpec aggregateOnly(
       String source, String metric, long defaultFreshnessWindowMs) {
-    return new TableMetricSpec(source, metric, Comparator.NONE, null, defaultFreshnessWindowMs);
+    return aggregateOnly(source, metric, TableMetrics.UNIT_COUNT, defaultFreshnessWindowMs);
   }
 
   public static TableMetricSpec aggregateOnly(

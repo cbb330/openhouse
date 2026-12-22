@@ -12,4 +12,12 @@ public interface TableMetricsRepositoryCustom {
    * keys in a single round trip per batch without a prior {@code SELECT}.
    */
   void upsertAll(List<TableMetricsRow> rows);
+
+  /**
+   * Insert any missing {@code (table_uuid, source, metric)} rows using multi-row {@code INSERT
+   * IGNORE}, leaving existing rows untouched. Used to seed {@code table_metrics} when a table is
+   * first registered in {@code table_stats} so unobserved tables automatically age into {@code
+   * stale_tables} without ever overwriting real observations.
+   */
+  void insertIgnoreAll(List<TableMetricsRow> rows);
 }

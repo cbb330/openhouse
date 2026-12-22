@@ -68,6 +68,9 @@ public class TableMetricsConfiguration {
   public TableMetricSpec ofdDueBytesSpec() {
     long threeDaysMs = Duration.ofHours(72).toMillis();
     return TableMetricSpec.aggregateOnly(
-        OperationType.ORPHAN_FILES_DELETION, TableMetrics.DUE_BYTES, threeDaysMs);
+        OperationType.ORPHAN_FILES_DELETION,
+        TableMetrics.DUE_BYTES,
+        TableMetrics.UNIT_BYTES,
+        threeDaysMs);
   }
 }
